@@ -33,14 +33,15 @@ __global__ void matrixMultiply(uint32_t N, const float *A, float *B, float *C) {
 }
 
 // For NxN matrix: N(N-1)/2 swaps
-// Assumes number of blocks is N, with N threads per block
+// Assumes number of blocks is N, with N threads per block 
+// INSUFFICIENT: CUDA only allows at most 1024 threads per block
 __global__ void matrixTranspose(uint32_t N, float *A) {
     uint32_t i = threadIdx.x;
     uint32_t j = blockIdx.x;
-
-    if (i < N - j - 1) {
-        uint32_t row = j;
-        uint32_t col = i + j + 1;
+    uint32_t row = j;
+    uint32_t col = i + j + 1;
+    
+    if (row < col) {
 
         float temp = A[N * row + col];
         A[N * row + col] = A[N * col + row];
@@ -85,7 +86,7 @@ int main() {
     matrixTranspose<<<N-1, N>>>(N, d_B);
     matrixMultiply<<<blocks, threads>>>(N, d_A, d_B, d_C);
 
-    cudaMemcpy(C, d_C, size, cudaMemcpyDeviceToHost);
+    cudaMemcpy(C, d_C, size, cudaMemcpyDeviceToHost); //synchronous
     cudaFree(d_A);
     cudaFree(d_B);
     cudaFree(d_C);

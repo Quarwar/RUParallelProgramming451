@@ -20,7 +20,16 @@ __global__ void addMatrices(const uint32_t rows, const uint32_t cols, const floa
 
 // atomic operations:
 __global__ void testing(int* counter) {
-    atomicAdd(counter, 1); // adds one to counter (equivalent of #pragma omp critical)
+    // first argument is always a memory address to the location of the data (ptr)
+    atomicAdd(counter, 1); // adds one to counter (equivalent of #pragma omp atomic)
+
+    // Function	// Operation
+    // atomicAdd(&x, val);	// x += val
+    // atomicSub(&x, val);	// x -= val
+    // atomicExch(&x, val);	// x = val
+    // atomicMin(&x, val);	// x = min(x, val)
+    // atomicMax(&x, val);	// x = max(x, val)
+    // atomicCAS(&x, compare, val);	// If x == compare, set x = val
 }
 
 int main() {
