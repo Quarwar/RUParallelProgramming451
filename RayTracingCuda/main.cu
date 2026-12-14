@@ -14,7 +14,7 @@ Multi-frame renders are also sent to ffmpeg to create an MP4. Scene setup and ou
 the CPU.
 
 Build and run from this directory, with the CUDA Toolkit installed and an NVIDIA GPU available:
-  nvcc -x cu -std=c++17 main.cpp -o main
+  nvcc -std=c++17 main.cu -o main
   ./main testfast.conf
 
 The config filename controls the output basename. Single-frame renders write PPM; convert one
@@ -40,9 +40,9 @@ Run in Google Colab:
 Colab must provide a GPU runtime with nvcc available. Install ffmpeg if it is missing; it is
 needed for PNG conversion and for MP4 output from multi-frame configurations.
 
-Benchmark (using testfast.conf; the OpenMP version is also in this file):
-Optimized OpenMP: 4.32 second
-GPU (CUDA):
+Benchmark (using testfast.conf; includes setup and image output):
+CPU (OpenMP, 4 threads; main.cpp): 4.32 seconds
+GPU (CUDA; main.cu using T4 GPU on colab): 0.454 seconds (median of five trials)
 */
 
 #include <cmath>
@@ -51,23 +51,19 @@ GPU (CUDA):
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <memory>
 #include <random>
 #include <sstream>
 #include <string>
 #include <cuda_runtime.h>
 
-const double infinity = std::numeric_limits<double>::infinity();
 const double pi = 3.1415926535897932385;
 
 using std::make_shared;
 using std::shared_ptr;
 using std::string;
 
-// Give each OpenMP thread its own generator instead of sharing rand() state.
-// This is crucial step for thread safety, ensuring that each thread doesn't access the
-// same rng object.
+// Host-side random numbers are used while building randomized scenes.
 inline std::mt19937& thread_rng() {
     thread_local std::mt19937 rng([] {
         std::random_device seed;
@@ -108,7 +104,6 @@ __host__ __device__ GVec operator*(double t,GVec a){return a*t;}
 __host__ __device__ GVec operator/(GVec a,double t){return a*(1/t);}
 __host__ __device__ GVec hadamard(GVec a,GVec b){return gv(a.x*b.x,a.y*b.y,a.z*b.z);}
 __host__ __device__ double gd(GVec a,GVec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
-__host__ __device__ GVec gcross(GVec a,GVec b){return gv(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x);}
 __host__ __device__ double glen(GVec a){return sqrt(gd(a,a));}
 __host__ __device__ GVec gunit(GVec a){return a/glen(a);}
 __device__ unsigned rng_next(unsigned long long& s){s^=s>>12;s^=s<<25;s^=s>>27;return (unsigned)((s*2685821657736338717ULL)>>32);}
@@ -254,7 +249,6 @@ void build_world(hittable_list& world, int min_coord, int max_coord) {
 
 class parallel_camera {
   public:
-    double aspect_ratio = 1.0;
     int image_width = 100;
     int image_height = 100;
     int samples_per_pixel = 10;
@@ -308,17 +302,6 @@ class parallel_camera {
     vec3 defocus_disk_u;
     vec3 defocus_disk_v;
 
-    uint32_t conv_color(const color& pixel_color) const {
-        auto r = linear_to_gamma(pixel_color.x());
-        auto g = linear_to_gamma(pixel_color.y());
-        auto b = linear_to_gamma(pixel_color.z());
-        static const interval intensity(0.000, 0.999);
-        int rbyte = int(256 * intensity.clamp(r));
-        int gbyte = int(256 * intensity.clamp(g));
-        int bbyte = int(256 * intensity.clamp(b));
-        return 0xFF000000 | (bbyte << 16) | (gbyte << 8) | rbyte;
-    }
-
     void initialize() {
         pixel_samples_scale = 1.0 / samples_per_pixel;
         center = lookfrom;
@@ -340,35 +323,6 @@ class parallel_camera {
         defocus_disk_v = v * defocus_radius;
     }
 
-    ray get_ray(int i, int j) const {
-        auto offset = vec3(random_double() - 0.5, random_double() - 0.5, 0);
-        auto pixel_sample = pixel00_loc
-                          + ((i + offset.x()) * pixel_delta_u)
-                          + ((j + offset.y()) * pixel_delta_v);
-        auto ray_origin = (defocus_angle <= 0) ? center : defocus_disk_sample();
-        return ray(ray_origin, pixel_sample - ray_origin);
-    }
-
-    point3 defocus_disk_sample() const {
-        auto p = random_in_unit_disk();
-        return center + (p[0] * defocus_disk_u) + (p[1] * defocus_disk_v);
-    }
-
-    color ray_color(const ray& r, int depth, const hittable& world) const {
-        if (depth <= 0)
-            return color(0, 0, 0);
-        hit_record rec;
-        if (world.hit(r, interval(0.001, infinity), rec)) {
-            ray scattered;
-            color attenuation;
-            if (rec.mat->scatter(r, rec, attenuation, scattered))
-                return attenuation * ray_color(scattered, depth - 1, world);
-            return color(0, 0, 0);
-        }
-        vec3 unit_direction = unit_vector(r.direction());
-        auto a = 0.5 * (unit_direction.y() + 1.0);
-        return (1.0 - a) * color(1.0, 1.0, 1.0) + a * color(0.5, 0.7, 1.0);
-    }
 };
 
 FILE* setup_video_pipe(int width, int height, int fps, const char* filename) {
@@ -428,7 +382,6 @@ void render(const char conffile[]) {
     }
 
     parallel_camera cam;
-    cam.aspect_ratio = 16.0 / 9.0;
     cam.image_width = w;
     cam.image_height = h;
     cam.samples_per_pixel = samples_per_pixel;
